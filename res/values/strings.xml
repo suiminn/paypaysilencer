@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">PayPay Silencer</string>
+    <string name="desc">PayPayの決済完了音を消音します</string>
+    <string-array name="scope">
+        <item>jp.ne.paypay.android.app</item>
+    </string-array>
+</resources>
