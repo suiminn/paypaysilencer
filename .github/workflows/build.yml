@@ -27,6 +27,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
@@ -74,6 +75,8 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
@@ -118,14 +121,23 @@ jobs:
           echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$KS"
 
       - name: Build and verify signature
+        shell: bash
         env:
           KEYSTORE: ${{ runner.temp }}/release.keystore
           KS_PASS: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
           KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
           KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
         run: |
+          set -euo pipefail
           ./build.sh
-          "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner" verify --print-certs PayPaySilencer.apk | tee certs.txt
+          certs=$("$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner" verify --print-certs PayPaySilencer.apk)
+          printf '%s\n' "$certs"
+          got=$(printf '%s\n' "$certs" | awk '/certificate SHA-256 digest/ {print $NF; exit}')
+          expected="eaa526f121ccbb643cd746da6b62c0f0298b9b1ee9263ddc4d6a9ca2ccbcae82"
+          if [ "$got" != "$expected" ]; then
+            echo "::error::Unexpected signing certificate SHA-256: ${got:-<none>} (expected $expected)"
+            exit 1
+          fi
 
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
