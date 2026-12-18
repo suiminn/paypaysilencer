@@ -24,8 +24,9 @@ done
 
 pick_latest() {
   local dir="$1"
+  local pattern="$2"
   local v
-  v=$(ls "$dir" 2>/dev/null | grep -Ev -- '-(rc|alpha|beta|preview)' | sort -V | tail -1 || true)
+  v=$(ls "$dir" 2>/dev/null | grep -E "$pattern" | sort -V | tail -1 || true)
   if [ -z "$v" ]; then
     echo "error: $dir に使えるものが見つかりません" >&2
     exit 1
@@ -34,13 +35,21 @@ pick_latest() {
 }
 
 SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-BT="$SDK/build-tools/${BUILD_TOOLS_VERSION:-$(pick_latest "$SDK/build-tools")}"
-PLAT="$SDK/platforms/${PLATFORM:-$(pick_latest "$SDK/platforms")}/android.jar"
+BT="$SDK/build-tools/${BUILD_TOOLS_VERSION:-$(pick_latest "$SDK/build-tools" '^[0-9]+\.[0-9]+\.[0-9]+$')}"
+PLAT="$SDK/platforms/${PLATFORM:-$(pick_latest "$SDK/platforms" '^android-[0-9]+(\.[0-9]+)?$')}/android.jar"
 if [ ! -f "$PLAT" ]; then
-  echo "error: $PLAT が見つかりません（ANDROID_HOME を確認してください）" >&2
+  echo "error: $PLAT が見つかりません（ANDROID_HOME / PLATFORM を確認してください）" >&2
+  exit 1
+fi
+if [ ! -x "$BT/d8" ] || [ ! -x "$BT/aapt2" ] || [ ! -x "$BT/apksigner" ]; then
+  echo "error: build-tools が見つかりません: $BT（ANDROID_HOME / BUILD_TOOLS_VERSION を確認してください）" >&2
   exit 1
 fi
 KEYSTORE="${KEYSTORE:-$HOME/.android/debug.keystore}"
+if [ ! -f "$KEYSTORE" ]; then
+  echo "error: キーストアが見つかりません: $KEYSTORE（KEYSTORE を指定してください）" >&2
+  exit 1
+fi
 KS_PASS="${KS_PASS:-android}"
 KEY_PASS="${KEY_PASS:-$KS_PASS}"
 VERSION_CODE="${VERSION_CODE:-1}"
@@ -64,5 +73,5 @@ javac --release 11 -cp "$PLAT:build/stubs" -d build/classes $(find src -name '*.
 SIGN_ARGS=(--v1-signing-enabled false --v4-signing-enabled false --ks "$KEYSTORE" --ks-pass "env:KS_PASS" --key-pass "env:KEY_PASS")
 if [ -n "${KEY_ALIAS:-}" ]; then SIGN_ARGS+=(--ks-key-alias "$KEY_ALIAS"); fi
 KS_PASS="$KS_PASS" KEY_PASS="$KEY_PASS" "$BT/apksigner" sign "${SIGN_ARGS[@]}" --out PayPaySilencer.apk build/aligned.apk
-"$BT/apksigner" verify --verbose PayPaySilencer.apk > /dev/null
+"$BT/apksigner" verify PayPaySilencer.apk
 echo "verified: $(pwd)/PayPaySilencer.apk"
