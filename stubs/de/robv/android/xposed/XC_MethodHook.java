@@ -6,5 +6,5 @@ public abstract class XC_MethodHook {
     public java.lang.reflect.Member method; public Object thisObject; public Object[] args;
     public Object getResult() { return null; } public void setResult(Object r) {}
   }
-  public class Unhook {}
+  public class Unhook { public void unhook() {} }
 }

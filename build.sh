@@ -1,10 +1,12 @@
 #!/bin/bash
 # PayPaySilencer を Gradle なしでビルドする
 #
+# 必要なもの: JDK 11 以上 (javac)、zip、Android SDK (build-tools と platform)
+#
 # 環境変数（すべて省略可）:
 #   ANDROID_HOME         Android SDK の場所（既定: ~/Library/Android/sdk）
-#   BUILD_TOOLS_VERSION  使う build-tools（既定: 入っている中で最新）
-#   PLATFORM             使う platform（例: android-35。既定: 入っている中で最新）
+#   BUILD_TOOLS_VERSION  使う build-tools（既定: 入っている中で最新の正式版）
+#   PLATFORM             使う platform（例: android-35。既定: 入っている中で最新の正式版）
 #   KEYSTORE             署名用キーストア（既定: ~/.android/debug.keystore）
 #   KEY_ALIAS            キーの別名（既定: キーストア内の最初のキー）
 #   KS_PASS / KEY_PASS   キーストア / キーのパスワード（既定: android）
@@ -12,9 +14,32 @@
 #   VERSION_NAME         APK の versionName（既定: 1.0）
 set -euo pipefail
 cd "$(dirname "$0")"
+
+for cmd in javac zip; do
+  if ! command -v "$cmd" > /dev/null 2>&1; then
+    echo "error: $cmd が見つかりません（PATH を確認してください）" >&2
+    exit 1
+  fi
+done
+
+pick_latest() {
+  local dir="$1"
+  local v
+  v=$(ls "$dir" 2>/dev/null | grep -Ev -- '-(rc|alpha|beta|preview)' | sort -V | tail -1 || true)
+  if [ -z "$v" ]; then
+    echo "error: $dir に使えるものが見つかりません" >&2
+    exit 1
+  fi
+  printf '%s\n' "$v"
+}
+
 SDK="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
-BT="$SDK/build-tools/${BUILD_TOOLS_VERSION:-$(ls "$SDK/build-tools" | sort -V | tail -1)}"
-PLAT="$SDK/platforms/${PLATFORM:-$(ls "$SDK/platforms" | sort -V | tail -1)}/android.jar"
+BT="$SDK/build-tools/${BUILD_TOOLS_VERSION:-$(pick_latest "$SDK/build-tools")}"
+PLAT="$SDK/platforms/${PLATFORM:-$(pick_latest "$SDK/platforms")}/android.jar"
+if [ ! -f "$PLAT" ]; then
+  echo "error: $PLAT が見つかりません（ANDROID_HOME を確認してください）" >&2
+  exit 1
+fi
 KEYSTORE="${KEYSTORE:-$HOME/.android/debug.keystore}"
 KS_PASS="${KS_PASS:-android}"
 KEY_PASS="${KEY_PASS:-$KS_PASS}"
@@ -39,4 +64,5 @@ javac --release 11 -cp "$PLAT:build/stubs" -d build/classes $(find src -name '*.
 SIGN_ARGS=(--v1-signing-enabled false --v4-signing-enabled false --ks "$KEYSTORE" --ks-pass "env:KS_PASS" --key-pass "env:KEY_PASS")
 if [ -n "${KEY_ALIAS:-}" ]; then SIGN_ARGS+=(--ks-key-alias "$KEY_ALIAS"); fi
 KS_PASS="$KS_PASS" KEY_PASS="$KEY_PASS" "$BT/apksigner" sign "${SIGN_ARGS[@]}" --out PayPaySilencer.apk build/aligned.apk
-echo "built: $(pwd)/PayPaySilencer.apk"
+"$BT/apksigner" verify --verbose PayPaySilencer.apk > /dev/null
+echo "verified: $(pwd)/PayPaySilencer.apk"

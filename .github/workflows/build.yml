@@ -10,76 +10,128 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   BUILD_TOOLS_VERSION: "35.0.0"
   PLATFORM: android-35
 
 jobs:
+  # タグ以外（main / PR / 手動）は使い捨て鍵でビルドするだけ。本番の署名鍵は使わない
   build:
+    if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
 
-      - uses: actions/setup-java@v6
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
         with:
           distribution: temurin
           java-version: "17"
 
       - name: Install Android SDK packages
         run: |
-          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          { yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;$BUILD_TOOLS_VERSION" "platforms;$PLATFORM"
 
       - name: Set version
         run: |
-          echo "VERSION_CODE=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
-          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "VERSION_NAME=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
-          else
-            echo "VERSION_NAME=dev-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
-          fi
+          echo "VERSION_CODE=$(git rev-list --count HEAD)" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=dev-${GITHUB_SHA::7}" >> "$GITHUB_ENV"
 
-      - name: Prepare signing key
-        env:
-          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+      - name: Create throwaway signing key
         run: |
-          KS="$RUNNER_TEMP/release.keystore"
-          if [ -n "$SIGNING_KEYSTORE_BASE64" ]; then
-            echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$KS"
-          elif [[ "$GITHUB_REF" == refs/tags/v* ]]; then
-            echo "::error::SIGNING_KEYSTORE_BASE64 is not set; refusing to release an APK signed with a throwaway key."
-            exit 1
-          else
-            echo "::warning::Signing secrets are not set; signing with a throwaway key."
-            keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
-              -alias ci -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=PayPaySilencer CI" -noprompt
-          fi
-          echo "KEYSTORE=$KS" >> "$GITHUB_ENV"
+          KS="$RUNNER_TEMP/ci.keystore"
+          keytool -genkeypair -keystore "$KS" -storepass android -keypass android \
+            -alias ci -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=PayPaySilencer CI" -noprompt
 
       - name: Build
         env:
-          KS_PASS: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
-          KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          KEYSTORE: ${{ runner.temp }}/ci.keystore
+          KS_PASS: android
+          KEY_PASS: android
+          KEY_ALIAS: ci
         run: ./build.sh
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: PayPaySilencer
+          name: PayPaySilencer-dev
           path: PayPaySilencer.apk
+          if-no-files-found: error
 
+  # タグ vX.Y.Z のときだけ実行。署名鍵は Environment "release"（Required reviewers / タグ保護）に置く
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
     runs-on: ubuntu-latest
+    environment: release
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: PayPaySilencer
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: softprops/action-gh-release@v3
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK packages
+        run: |
+          { yes || true; } | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;$BUILD_TOOLS_VERSION" "platforms;$PLATFORM"
+
+      - name: Set version from tag
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          if [[ ! "$tag" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            echo "::error::Tag $tag is not vMAJOR.MINOR.PATCH"
+            exit 1
+          fi
+          major="${BASH_REMATCH[1]}"
+          minor="${BASH_REMATCH[2]}"
+          patch="${BASH_REMATCH[3]}"
+          if (( minor > 999 || patch > 999 )); then
+            echo "::error::minor and patch must be <= 999 for the versionCode scheme"
+            exit 1
+          fi
+          echo "VERSION_CODE=$((major * 1000000 + minor * 1000 + patch))" >> "$GITHUB_ENV"
+          echo "VERSION_NAME=${tag#v}" >> "$GITHUB_ENV"
+
+      - name: Prepare release signing key
+        env:
+          SIGNING_KEYSTORE_BASE64: ${{ secrets.SIGNING_KEYSTORE_BASE64 }}
+          SIGNING_KEYSTORE_PASSWORD: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          SIGNING_KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+          SIGNING_KEY_PASSWORD: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        run: |
+          if [ -z "$SIGNING_KEYSTORE_BASE64" ] || [ -z "$SIGNING_KEYSTORE_PASSWORD" ] \
+            || [ -z "$SIGNING_KEY_ALIAS" ] || [ -z "$SIGNING_KEY_PASSWORD" ]; then
+            echo "::error::Release signing secrets are not set in the 'release' environment."
+            exit 1
+          fi
+          KS="$RUNNER_TEMP/release.keystore"
+          echo "$SIGNING_KEYSTORE_BASE64" | base64 -d > "$KS"
+
+      - name: Build and verify signature
+        env:
+          KEYSTORE: ${{ runner.temp }}/release.keystore
+          KS_PASS: ${{ secrets.SIGNING_KEYSTORE_PASSWORD }}
+          KEY_PASS: ${{ secrets.SIGNING_KEY_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.SIGNING_KEY_ALIAS }}
+        run: |
+          ./build.sh
+          "$ANDROID_HOME/build-tools/$BUILD_TOOLS_VERSION/apksigner" verify --print-certs PayPaySilencer.apk | tee certs.txt
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: PayPaySilencer.apk
+
+      - uses: softprops/action-gh-release@76df9a0d4636bcedaa4271df5a97749b18adabf5 # v3
         with:
           files: PayPaySilencer.apk
           generate_release_notes: true

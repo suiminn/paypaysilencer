@@ -2,3 +2,7 @@ build/
 *.apk
 *.idsig
 .DS_Store
+*.jks
+*.keystore
+*.p12
+*.b64
